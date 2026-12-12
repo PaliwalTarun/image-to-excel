@@ -1,6 +1,6 @@
 fastapi
 uvicorn[standard]
 python-multipart
-img2table
+img2table[rapidocr]
 pillow
 xlsxwriter

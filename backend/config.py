@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-# Curated global language packs installed in backend/Dockerfile.
+# Curated global language packs supported by the backend.
 SUPPORTED_OCR_LANGS: dict[str, str] = {
     "eng": "English",
     "hin": "Hindi",
@@ -20,10 +20,16 @@ SUPPORTED_OCR_LANGS: dict[str, str] = {
     "kor": "Korean",
 }
 
+# Languages supported offline by RapidOCR's bundled PP-OCRv6 multilingual ONNX model.
+RAPIDOCR_BUNDLED_LANGS: frozenset[str] = frozenset(
+    {"eng", "spa", "fra", "deu", "por", "chi_sim", "jpn"}
+)
+
 
 @dataclass(frozen=True)
 class Settings:
     default_ocr_lang: str
+    ocr_engine: str
     max_upload_bytes: int
     max_image_side: int
     min_image_side: int
@@ -38,6 +44,7 @@ def get_settings() -> Settings:
     """Read configuration from environment variables with safe defaults."""
     return Settings(
         default_ocr_lang=(os.getenv("OCR_LANG", "eng").strip() or "eng"),
+        ocr_engine=(os.getenv("OCR_ENGINE", "auto").strip().lower() or "auto"),
         max_upload_bytes=int(os.getenv("MAX_UPLOAD_BYTES", str(8 * 1024 * 1024))),
         max_image_side=int(os.getenv("MAX_IMAGE_SIDE", "2000")),
         min_image_side=int(os.getenv("MIN_IMAGE_SIDE", "1200")),

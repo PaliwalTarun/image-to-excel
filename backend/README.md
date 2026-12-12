@@ -1,6 +1,10 @@
 # Image to Excel Backend (`/backend`)
 
-FastAPI service that extracts tables from uploaded images (`JPG`, `JPEG`, `PNG`, `WebP`) using [`img2table`](https://github.com/xavctn/img2table) + **Tesseract OCR** and returns an `.xlsx` download.
+FastAPI service that extracts tables from uploaded images (`JPG`, `JPEG`, `PNG`, `WebP`) using [`img2table`](https://github.com/xavctn/img2table) + **RapidOCR (PP-OCRv6 ONNX)** and **Tesseract OCR** and returns an `.xlsx` download.
+
+## OCR Engine Strategy (512 MB RAM Optimized)
+- **RapidOCR (`PP-OCRv6` ONNX)** is used automatically for `eng`, `spa`, `fra`, `deu`, `por`, `chi_sim`, and `jpn` (~162 MB RSS, handles small screenshots, single-character cells, and merged headers accurately).
+- **Lossless Tesseract OCR** (`n_threads=1`, PNG hOCR input) is used automatically for `hin`, `ara`, `rus`, and `kor` (runs per request with 0 MB idle RAM).
 
 ## Features
 - `GET /` — lightweight health/wake-up endpoint (`{"status": "ok"}`).
@@ -55,7 +59,8 @@ cd backend
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `10000` | Port bound by Uvicorn (injected automatically by Render). |
-| `OCR_LANG` | `eng` | Default Tesseract language(s), e.g. `eng+hin`. |
+| `OCR_LANG` | `eng` | Default language(s), e.g. `eng+hin`. |
+| `OCR_ENGINE` | `auto` | `auto` (RapidOCR for Latin/CJK, Tesseract for hin/ara/rus/kor), `rapidocr`, or `tesseract`. |
 | `RATE_LIMIT_PER_MIN` | `20` | Max `/convert` requests per minute per client IP. |
 | `MAX_IMAGE_SIDE` | `2000` | Max pixel dimension on longest side after resizing/padding. |
 | `MIN_IMAGE_SIDE` | `1200` | Images smaller than this on the long side are upscaled (up to 3x) for better OCR. |

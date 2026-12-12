@@ -125,6 +125,7 @@ async def convert(
                 borderless=borderless,
                 lang=effective_lang,
                 min_confidence=settings.ocr_min_confidence,
+                engine_pref=settings.ocr_engine,
             )
 
     try:
