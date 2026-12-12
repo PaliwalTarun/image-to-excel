@@ -117,13 +117,28 @@ def _build_borderless_table_png() -> tuple[bytes, list[dict]]:
 
 
 class _StubOCR(OCRInstance):
-    def __init__(self, records: list[dict]) -> None:
+    def __init__(self, records: list[dict], orig_size: tuple[int, int] = (1, 1), pad: int = 24) -> None:
         self._records = records
+        self._orig_w, self._orig_h = orig_size
+        self._pad = pad
 
     def of(self, document) -> OCRData | None:
         if not self._records:
             return None
-        return OCRData(records={0: self._records})
+        img_h, img_w = document.images[0].shape[:2]
+        scale_x = (img_w - 2 * self._pad) / float(self._orig_w)
+        scale_y = (img_h - 2 * self._pad) / float(self._orig_h)
+        scaled = [
+            {
+                **rec,
+                "x1": int(round(rec["x1"] * scale_x)) + self._pad,
+                "y1": int(round(rec["y1"] * scale_y)) + self._pad,
+                "x2": int(round(rec["x2"] * scale_x)) + self._pad,
+                "y2": int(round(rec["y2"] * scale_y)) + self._pad,
+            }
+            for rec in self._records
+        ]
+        return OCRData(records={0: scaled})
 
 
 @pytest.fixture(autouse=True)
@@ -201,7 +216,11 @@ def test_converts_sample_table_image(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(converter, "_write_tables_to_xlsx", _spy_writer)
     if shutil.which("tesseract") is None:
-        monkeypatch.setattr(converter, "get_tesseract_ocr", lambda lang: _StubOCR(word_records))
+        monkeypatch.setattr(
+            converter,
+            "get_tesseract_ocr",
+            lambda lang: _StubOCR(word_records, orig_size=(820, 320)),
+        )
 
     resp = client.post(
         "/convert",
@@ -228,7 +247,11 @@ def test_converts_sample_table_image(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_borderless_fallback_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
     png_bytes, word_records = _build_borderless_table_png()
     if shutil.which("tesseract") is None:
-        monkeypatch.setattr(converter, "get_tesseract_ocr", lambda lang: _StubOCR(word_records))
+        monkeypatch.setattr(
+            converter,
+            "get_tesseract_ocr",
+            lambda lang: _StubOCR(word_records, orig_size=(960, 340)),
+        )
 
     # Even with borderless=False, backend retries once with borderless_tables=True.
     resp = client.post(
@@ -264,10 +287,23 @@ def test_downscales_oversized_dimensions() -> None:
     buf = io.BytesIO()
     huge.save(buf, format="PNG")
 
-    processed_bytes, dims = preprocess_image(buf.getvalue(), max_side=2000)
-    assert dims == (2000, 1000)
+    processed_bytes, dims = preprocess_image(buf.getvalue(), max_side=2000, border_pad=24)
+    assert max(dims) <= 2000
+    assert dims == (2000, 1024)
     with Image.open(io.BytesIO(processed_bytes)) as result:
-        assert result.size == (2000, 1000)
+        assert result.size == (2000, 1024)
+        assert result.mode == "RGB"
+
+
+def test_upscales_small_image_and_adds_padding() -> None:
+    tiny = Image.new("RGBA", (313, 240), (255, 255, 255, 255))
+    buf = io.BytesIO()
+    tiny.save(buf, format="PNG")
+
+    processed_bytes, dims = preprocess_image(buf.getvalue(), max_side=2000, min_side=1200, border_pad=24)
+    assert dims == (987, 768)
+    with Image.open(io.BytesIO(processed_bytes)) as result:
+        assert result.size == (987, 768)
         assert result.mode == "RGB"
 
 

@@ -112,6 +112,8 @@ async def convert(
     processed_bytes, dims = preprocess_image(
         raw_bytes,
         max_side=settings.max_image_side,
+        min_side=settings.min_image_side,
+        target_upscale_side=settings.target_upscale_side,
         max_pixels=settings.max_image_pixels,
     )
     del raw_bytes
@@ -122,6 +124,7 @@ async def convert(
                 image_bytes=processed_bytes,
                 borderless=borderless,
                 lang=effective_lang,
+                min_confidence=settings.ocr_min_confidence,
             )
 
     try:

@@ -26,6 +26,9 @@ class Settings:
     default_ocr_lang: str
     max_upload_bytes: int
     max_image_side: int
+    min_image_side: int
+    target_upscale_side: int
+    ocr_min_confidence: int
     max_image_pixels: int
     rate_limit_per_min: int
     max_concurrent_jobs: int
@@ -37,6 +40,9 @@ def get_settings() -> Settings:
         default_ocr_lang=(os.getenv("OCR_LANG", "eng").strip() or "eng"),
         max_upload_bytes=int(os.getenv("MAX_UPLOAD_BYTES", str(8 * 1024 * 1024))),
         max_image_side=int(os.getenv("MAX_IMAGE_SIDE", "2000")),
+        min_image_side=int(os.getenv("MIN_IMAGE_SIDE", "1200")),
+        target_upscale_side=int(os.getenv("TARGET_UPSCALE_SIDE", "1600")),
+        ocr_min_confidence=max(0, min(99, int(os.getenv("OCR_MIN_CONFIDENCE", "15")))),
         max_image_pixels=int(os.getenv("MAX_IMAGE_PIXELS", "40000000")),
         rate_limit_per_min=max(1, int(os.getenv("RATE_LIMIT_PER_MIN", "20"))),
         max_concurrent_jobs=max(1, int(os.getenv("MAX_CONCURRENT_JOBS", "1"))),

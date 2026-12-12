@@ -57,7 +57,10 @@ cd backend
 | `PORT` | `10000` | Port bound by Uvicorn (injected automatically by Render). |
 | `OCR_LANG` | `eng` | Default Tesseract language(s), e.g. `eng+hin`. |
 | `RATE_LIMIT_PER_MIN` | `20` | Max `/convert` requests per minute per client IP. |
-| `MAX_IMAGE_SIDE` | `2000` | Max pixel dimension on longest side after downscaling. |
+| `MAX_IMAGE_SIDE` | `2000` | Max pixel dimension on longest side after resizing/padding. |
+| `MIN_IMAGE_SIDE` | `1200` | Images smaller than this on the long side are upscaled (up to 3x) for better OCR. |
+| `TARGET_UPSCALE_SIDE` | `1600` | Target long-side pixels when upscaling small screenshots/crops. |
+| `OCR_MIN_CONFIDENCE` | `15` | Minimum Tesseract confidence (0-99); low threshold keeps short single-char cells. |
 | `MAX_UPLOAD_BYTES` | `8388608` | Max upload size in bytes (8 MB). |
 | `MAX_CONCURRENT_JOBS` | `1` | Max simultaneous conversion jobs (protects 512 MB RAM). |
 

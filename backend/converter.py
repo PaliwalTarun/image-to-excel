@@ -110,6 +110,7 @@ def convert_image_bytes_to_xlsx(
     image_bytes: bytes,
     borderless: bool,
     lang: str,
+    min_confidence: int = 15,
     ocr_factory: Callable[[str], OCRInstance] | None = None,
 ) -> tuple[str, int, bool]:
     """
@@ -135,6 +136,7 @@ def convert_image_bytes_to_xlsx(
             ocr=ocr,
             implicit_rows=True,
             borderless_tables=borderless,
+            min_confidence=min_confidence,
         )
 
         if not _has_usable_tables(tables) and not borderless:
@@ -144,6 +146,7 @@ def convert_image_bytes_to_xlsx(
                 ocr=ocr,
                 implicit_rows=True,
                 borderless_tables=True,
+                min_confidence=min_confidence,
             )
     except HTTPException:
         raise

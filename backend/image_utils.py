@@ -68,11 +68,15 @@ async def read_upload_limited(upload: UploadFile, max_bytes: int) -> bytes:
 def preprocess_image(
     raw_bytes: bytes,
     max_side: int = 2000,
+    min_side: int = 1200,
+    target_upscale_side: int = 1600,
+    border_pad: int = 24,
     max_pixels: int = 40_000_000,
 ) -> tuple[bytes, tuple[int, int]]:
     """
     Verify image format, fix EXIF orientation, composite transparency onto white,
-    and downscale if longer edge exceeds `max_side`.
+    normalize contrast gently, upscale small images or downscale large ones within
+    `max_side`, and add a clean white margin so edge cells aren't clipped.
 
     Returns (png_bytes, (width, height)).
     """
@@ -114,15 +118,30 @@ def preprocess_image(
                 elif img.mode != "RGB":
                     img = img.convert("RGB")
 
+                # Gentle normalization improves dim camera photos without distorting clean screenshots.
+                img = ImageOps.autocontrast(img, cutoff=0.5)
+
+                pad = max(0, border_pad)
+                inner_max = max(64, max_side - 2 * pad)
                 width, height = img.size
                 long_side = max(width, height)
-                if long_side > max_side:
-                    scale = max_side / float(long_side)
+
+                if long_side > inner_max:
+                    scale = inner_max / float(long_side)
+                elif long_side < min_side:
+                    scale = min(3.0, min(target_upscale_side, inner_max) / float(long_side))
+                else:
+                    scale = 1.0
+
+                if scale != 1.0:
                     new_size = (
                         max(1, int(round(width * scale))),
                         max(1, int(round(height * scale))),
                     )
                     img = img.resize(new_size, Image.Resampling.LANCZOS)
+
+                if pad > 0:
+                    img = ImageOps.expand(img, border=pad, fill="white")
 
                 out = io.BytesIO()
                 img.save(out, format="PNG")
