@@ -17,10 +17,17 @@ from starlette.background import BackgroundTask
 from config import SUPPORTED_OCR_LANGS, get_settings
 from converter import (
     convert_image_bytes_to_xlsx,
+    convert_pdf_bytes_to_xlsx,
     remove_file_quietly,
     validate_ocr_lang,
 )
-from image_utils import preprocess_image, read_upload_limited, validate_upload_metadata
+from image_utils import (
+    inspect_pdf,
+    is_pdf_upload,
+    preprocess_image,
+    read_upload_limited,
+    validate_upload_metadata,
+)
 from rate_limiter import SlidingWindowRateLimiter
 
 logging.basicConfig(
@@ -37,9 +44,12 @@ _rate_limiter = SlidingWindowRateLimiter(
 _conversion_semaphore = threading.Semaphore(_settings.max_concurrent_jobs)
 
 app = FastAPI(
-    title="Image to Excel API",
-    version="1.0.0",
-    description="Detects tables in uploaded images using img2table + Tesseract OCR and returns .xlsx.",
+    title="Image & PDF to Excel API",
+    version="1.1.0",
+    description=(
+        "Detects tables in uploaded images (JPG/PNG/WebP) and PDFs using "
+        "img2table + RapidOCR/Tesseract/PdfOCR and returns .xlsx."
+    ),
 )
 
 
@@ -85,10 +95,10 @@ async def convert(
     borderless: bool = Query(default=False, description="Enable borderless table detection"),
     lang: str | None = Query(
         default=None,
-        description="Optional Tesseract language code(s), e.g. 'eng' or 'eng+hin'",
+        description="Optional OCR language code(s), e.g. 'eng' or 'eng+hin'",
     ),
 ) -> FileResponse:
-    """Convert an uploaded table image (JPG/PNG/WebP, max 8 MB) to an .xlsx file."""
+    """Convert an uploaded table image (JPG/PNG/WebP) or PDF (max 8 MB) to an .xlsx file."""
     settings = get_settings()
     client_ip = _get_client_ip(request)
     allowed, retry_after = _rate_limiter.is_allowed(client_ip)
@@ -109,42 +119,75 @@ async def convert(
     finally:
         await file.close()
 
-    processed_bytes, dims = preprocess_image(
-        raw_bytes,
-        max_side=settings.max_image_side,
-        min_side=settings.min_image_side,
-        target_upscale_side=settings.target_upscale_side,
-        max_pixels=settings.max_image_pixels,
-    )
-    del raw_bytes
+    if is_pdf_upload(file.filename, file.content_type, raw_bytes):
+        page_has_text = inspect_pdf(raw_bytes, max_pages=settings.max_pdf_pages)
+        pdf_bytes = raw_bytes
+        del raw_bytes
 
-    def _run_job() -> tuple[str, int, bool]:
-        with _conversion_semaphore:
-            return convert_image_bytes_to_xlsx(
-                image_bytes=processed_bytes,
-                borderless=borderless,
-                lang=effective_lang,
-                min_confidence=settings.ocr_min_confidence,
-                engine_pref=settings.ocr_engine,
-            )
+        def _run_pdf_job() -> tuple[str, int, bool]:
+            with _conversion_semaphore:
+                return convert_pdf_bytes_to_xlsx(
+                    pdf_bytes=pdf_bytes,
+                    page_has_text=page_has_text,
+                    borderless=borderless,
+                    lang=effective_lang,
+                    min_confidence=settings.ocr_min_confidence,
+                    engine_pref=settings.ocr_engine,
+                )
 
-    try:
-        out_path, table_count, used_borderless = await run_in_threadpool(_run_job)
-    finally:
-        del processed_bytes
-        gc.collect()
+        try:
+            out_path, table_count, used_borderless = await run_in_threadpool(_run_pdf_job)
+        finally:
+            del pdf_bytes
+            gc.collect()
 
-    elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
-    logger.info(
-        "Converted image dims=%dx%d lang=%s borderless_req=%s borderless_used=%s tables=%d elapsed_ms=%.1f",
-        dims[0],
-        dims[1],
-        effective_lang,
-        borderless,
-        used_borderless,
-        table_count,
-        elapsed_ms,
-    )
+        elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
+        logger.info(
+            "Converted pdf pages=%d lang=%s borderless_req=%s borderless_used=%s tables=%d elapsed_ms=%.1f",
+            len(page_has_text),
+            effective_lang,
+            borderless,
+            used_borderless,
+            table_count,
+            elapsed_ms,
+        )
+    else:
+        processed_bytes, dims = preprocess_image(
+            raw_bytes,
+            max_side=settings.max_image_side,
+            min_side=settings.min_image_side,
+            target_upscale_side=settings.target_upscale_side,
+            max_pixels=settings.max_image_pixels,
+        )
+        del raw_bytes
+
+        def _run_image_job() -> tuple[str, int, bool]:
+            with _conversion_semaphore:
+                return convert_image_bytes_to_xlsx(
+                    image_bytes=processed_bytes,
+                    borderless=borderless,
+                    lang=effective_lang,
+                    min_confidence=settings.ocr_min_confidence,
+                    engine_pref=settings.ocr_engine,
+                )
+
+        try:
+            out_path, table_count, used_borderless = await run_in_threadpool(_run_image_job)
+        finally:
+            del processed_bytes
+            gc.collect()
+
+        elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
+        logger.info(
+            "Converted image dims=%dx%d lang=%s borderless_req=%s borderless_used=%s tables=%d elapsed_ms=%.1f",
+            dims[0],
+            dims[1],
+            effective_lang,
+            borderless,
+            used_borderless,
+            table_count,
+            elapsed_ms,
+        )
 
     download_name = _build_download_filename(file.filename)
     return FileResponse(

@@ -1,19 +1,22 @@
-"""Upload validation and memory-safe Pillow preprocessing."""
+"""Upload validation, PDF inspection, and memory-safe Pillow preprocessing."""
 
 from __future__ import annotations
 
 import io
 from pathlib import Path
 
+import pypdfium2
 from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
 ALLOWED_CONTENT_TYPES = {
     "image/jpeg",
     "image/jpg",
     "image/png",
     "image/webp",
+    "application/pdf",
+    "application/x-pdf",
     "application/octet-stream",
 }
 ALLOWED_PIL_FORMATS = {"JPEG", "PNG", "WEBP"}
@@ -27,7 +30,7 @@ def validate_upload_metadata(filename: str | None, content_type: str | None) -> 
         if ext and ext not in ALLOWED_EXTENSIONS:
             raise HTTPException(
                 status_code=415,
-                detail="Unsupported file type. Only JPG, JPEG, PNG, and WebP images are supported.",
+                detail="Unsupported file type. Only JPG, JPEG, PNG, WebP, and PDF files are supported.",
             )
 
     if content_type:
@@ -35,8 +38,67 @@ def validate_upload_metadata(filename: str | None, content_type: str | None) -> 
         if normalized and normalized not in ALLOWED_CONTENT_TYPES:
             raise HTTPException(
                 status_code=415,
-                detail="Unsupported media type. Only JPG, JPEG, PNG, and WebP images are supported.",
+                detail="Unsupported media type. Only JPG, JPEG, PNG, WebP, and PDF files are supported.",
             )
+
+
+def is_pdf_upload(filename: str | None, content_type: str | None, raw_bytes: bytes) -> bool:
+    """Detect whether the uploaded payload is a PDF by magic bytes, filename, or MIME type."""
+    if b"%PDF-" in raw_bytes[:1024]:
+        return True
+    if filename and Path(filename).suffix.lower() == ".pdf":
+        return True
+    if content_type:
+        normalized = content_type.split(";")[0].strip().lower()
+        if normalized in {"application/pdf", "application/x-pdf"}:
+            return True
+    return False
+
+
+def inspect_pdf(raw_bytes: bytes, max_pages: int = 10) -> list[bool]:
+    """
+    Validate PDF header, page count limit, and whether each page contains embedded text.
+
+    Returns a list of booleans (one per page) indicating digital text presence.
+    """
+    if b"%PDF-" not in raw_bytes[:1024]:
+        raise HTTPException(
+            status_code=415,
+            detail="Invalid PDF file header.",
+        )
+
+    doc = None
+    try:
+        doc = pypdfium2.PdfDocument(input=raw_bytes)
+        page_count = len(doc)
+        if page_count == 0:
+            raise HTTPException(status_code=415, detail="Empty PDF file.")
+        if page_count > max_pages:
+            raise HTTPException(
+                status_code=413,
+                detail=f"PDF has too many pages ({page_count}). Maximum supported is {max_pages} pages.",
+            )
+
+        page_has_text: list[bool] = []
+        for idx in range(page_count):
+            page = doc[idx]
+            text_page = page.get_textpage()
+            try:
+                page_has_text.append(text_page.count_chars() > 1)
+            finally:
+                text_page.close()
+                page.close()
+        return page_has_text
+    except HTTPException:
+        raise
+    except pypdfium2.PdfiumError as exc:
+        raise HTTPException(
+            status_code=415,
+            detail="Invalid, corrupted, or password-protected PDF file.",
+        ) from exc
+    finally:
+        if doc is not None:
+            doc.close()
 
 
 async def read_upload_limited(upload: UploadFile, max_bytes: int) -> bytes:
@@ -52,14 +114,14 @@ async def read_upload_limited(upload: UploadFile, max_bytes: int) -> bytes:
         if total > max_bytes:
             raise HTTPException(
                 status_code=413,
-                detail=f"Image too large (max {max_bytes // (1024 * 1024)} MB).",
+                detail=f"File too large (max {max_bytes // (1024 * 1024)} MB).",
             )
         chunks.append(chunk)
 
     if total == 0:
         raise HTTPException(
             status_code=415,
-            detail="Empty upload. Please select a valid JPG, PNG, or WebP image.",
+            detail="Empty upload. Please select a valid JPG, PNG, WebP, or PDF file.",
         )
 
     return b"".join(chunks)

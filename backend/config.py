@@ -31,6 +31,7 @@ class Settings:
     default_ocr_lang: str
     ocr_engine: str
     max_upload_bytes: int
+    max_pdf_pages: int
     max_image_side: int
     min_image_side: int
     target_upscale_side: int
@@ -46,6 +47,7 @@ def get_settings() -> Settings:
         default_ocr_lang=(os.getenv("OCR_LANG", "eng").strip() or "eng"),
         ocr_engine=(os.getenv("OCR_ENGINE", "auto").strip().lower() or "auto"),
         max_upload_bytes=int(os.getenv("MAX_UPLOAD_BYTES", str(8 * 1024 * 1024))),
+        max_pdf_pages=max(1, int(os.getenv("MAX_PDF_PAGES", "10"))),
         max_image_side=int(os.getenv("MAX_IMAGE_SIDE", "2000")),
         min_image_side=int(os.getenv("MIN_IMAGE_SIDE", "1200")),
         target_upscale_side=int(os.getenv("TARGET_UPSCALE_SIDE", "1600")),

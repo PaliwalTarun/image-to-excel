@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import re
@@ -15,6 +16,7 @@ import cv2
 import numpy as np
 import xlsxwriter
 from fastapi import HTTPException
+from img2table.document import PDF as Img2TablePDF
 from img2table.document import Image as Img2TableImage
 from img2table.ocr import RapidOCR, TesseractOCR
 from img2table.ocr._types import OCRInstance
@@ -141,7 +143,10 @@ def _has_usable_tables(tables: list[ExtractedTable]) -> bool:
     )
 
 
-def _write_tables_to_xlsx(tables: list[ExtractedTable]) -> str:
+def _write_tables_to_xlsx(
+    tables: list[ExtractedTable],
+    sheet_names: list[str] | None = None,
+) -> str:
     with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
         out_path = tmp.name
 
@@ -153,7 +158,8 @@ def _write_tables_to_xlsx(tables: list[ExtractedTable]) -> str:
         cell_format.set_border()
 
         for idx, table in enumerate(tables):
-            sheet = workbook.add_worksheet(name=f"Table {idx + 1}")
+            raw_name = sheet_names[idx] if sheet_names and idx < len(sheet_names) else f"Table {idx + 1}"
+            sheet = workbook.add_worksheet(name=raw_name[:31])
             table._to_worksheet(sheet=sheet, cell_fmt=cell_format)
 
         workbook.close()
@@ -238,3 +244,119 @@ def convert_image_bytes_to_xlsx(
 
     out_path = _write_tables_to_xlsx(tables)
     return out_path, len(tables), used_borderless
+
+
+def _extract_pdf_page_tables(
+    pdf_bytes: bytes,
+    page_idx: int,
+    has_digital_text: bool,
+    ocr: OCRInstance,
+    borderless: bool,
+    min_confidence: int,
+) -> tuple[list[ExtractedTable], bool]:
+    """Extract tables from a single PDF page, falling back from digital text to OCR/borderless."""
+    used_borderless = borderless
+    pdf_doc = Img2TablePDF(
+        src=pdf_bytes,
+        pages=[page_idx],
+        detect_rotation=not has_digital_text,
+        pdf_text_extraction=has_digital_text,
+    )
+    page_tables = pdf_doc.extract_tables(
+        ocr=ocr,
+        implicit_rows=True,
+        borderless_tables=borderless,
+        min_confidence=min_confidence,
+    ).get(page_idx, [])
+
+    if not _has_usable_tables(page_tables) and not borderless:
+        used_borderless = True
+        page_tables = pdf_doc.extract_tables(
+            ocr=ocr,
+            implicit_rows=True,
+            borderless_tables=True,
+            min_confidence=min_confidence,
+        ).get(page_idx, [])
+
+    # Handle hybrid PDFs where a scanned table image sits alongside minor header/footer text.
+    if not _has_usable_tables(page_tables) and has_digital_text:
+        ocr_doc = Img2TablePDF(
+            src=pdf_bytes,
+            pages=[page_idx],
+            detect_rotation=True,
+            pdf_text_extraction=False,
+        )
+        page_tables = ocr_doc.extract_tables(
+            ocr=ocr,
+            implicit_rows=True,
+            borderless_tables=True,
+            min_confidence=min_confidence,
+        ).get(page_idx, [])
+        if _has_usable_tables(page_tables):
+            used_borderless = True
+
+    return page_tables, used_borderless
+
+
+def convert_pdf_bytes_to_xlsx(
+    pdf_bytes: bytes,
+    page_has_text: list[bool],
+    borderless: bool,
+    lang: str,
+    min_confidence: int = 15,
+    engine_pref: str = "auto",
+    ocr_factory: Callable[[str, str], OCRInstance] | None = None,
+) -> tuple[str, int, bool]:
+    """
+    Detect tables across PDF pages one page at a time (to keep RAM low)
+    and write all extracted tables into a single .xlsx workbook.
+
+    Returns (xlsx_path, table_count, used_borderless).
+    """
+    factory = ocr_factory or select_ocr_engine
+    try:
+        ocr = factory(lang, engine_pref)
+    except OSError as exc:
+        logger.exception("OCR engine initialization failed for lang=%s", lang)
+        raise HTTPException(
+            status_code=503,
+            detail="OCR engine is temporarily unavailable for the requested language.",
+        ) from exc
+
+    all_tables: list[ExtractedTable] = []
+    sheet_names: list[str] = []
+    used_borderless = borderless
+
+    try:
+        for page_idx, has_text in enumerate(page_has_text):
+            page_tables, page_borderless = _extract_pdf_page_tables(
+                pdf_bytes=pdf_bytes,
+                page_idx=page_idx,
+                has_digital_text=has_text,
+                ocr=ocr,
+                borderless=borderless,
+                min_confidence=min_confidence,
+            )
+            used_borderless = used_borderless or page_borderless
+            if _has_usable_tables(page_tables):
+                for t_idx, table in enumerate(page_tables):
+                    all_tables.append(table)
+                    sheet_names.append(f"Page {page_idx + 1} - Table {t_idx + 1}")
+            gc.collect()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("PDF table extraction failed unexpectedly")
+        raise HTTPException(
+            status_code=422,
+            detail="No table could be read from this PDF.",
+        ) from exc
+
+    if not _has_usable_tables(all_tables):
+        raise HTTPException(
+            status_code=422,
+            detail="No table found in this PDF. Try enabling borderless mode if lines are missing.",
+        )
+
+    out_path = _write_tables_to_xlsx(all_tables, sheet_names=sheet_names)
+    return out_path, len(all_tables), used_borderless

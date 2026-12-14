@@ -137,6 +137,55 @@ def _build_small_single_char_table_png() -> bytes:
     return buf.getvalue()
 
 
+def _build_pdf_from_images(images: list[Image.Image]) -> bytes:
+    """Save one or more Pillow images as a multi-page PDF."""
+    buf = io.BytesIO()
+    first, rest = images[0], images[1:]
+    first.save(buf, format="PDF", resolution=150.0, save_all=bool(rest), append_images=rest)
+    return buf.getvalue()
+
+
+def _build_digital_table_pdf() -> bytes:
+    """Create a 1-page digital PDF containing vector table borders and embedded text."""
+    # Draw a 2x2 table in PDF user units (612x792 pt):
+    # cols: x=60, 260, 460; rows: y=660..700 (row 0), y=620..660 (row 1)
+    stream = "\n".join(
+        [
+            "q 1.5 w 0 0 0 RG",
+            "60 620 400 80 re S",
+            "260 620 m 260 700 l S",
+            "60 660 m 460 660 l S",
+            "Q",
+            "BT /F1 14 Tf 1 0 0 1 80 675 Tm (Name) Tj ET",
+            "BT /F1 14 Tf 1 0 0 1 280 675 Tm (Score) Tj ET",
+            "BT /F1 14 Tf 1 0 0 1 80 635 Tm (Alice) Tj ET",
+            "BT /F1 14 Tf 1 0 0 1 280 635 Tm (95) Tj ET",
+        ]
+    ).encode("ascii")
+
+    objects = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj\n",
+        f"4 0 obj << /Length {len(stream)} >> stream\n".encode("ascii") + stream + b"\nendstream endobj\n",
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+    ]
+
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objects:
+        offsets.append(len(pdf))
+        pdf.extend(obj)
+    xref_pos = len(pdf)
+    pdf.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        pdf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    pdf.extend(
+        f"trailer << /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    )
+    return bytes(pdf)
+
+
 @pytest.fixture(autouse=True)
 def _reset_rate_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
@@ -348,3 +397,75 @@ def test_rate_limit_enforced(monkeypatch: pytest.MonkeyPatch) -> None:
     blocked = client.post("/convert", files={"file": ("a.png", buf.getvalue(), "image/png")})
     assert blocked.status_code == 429
     assert "Retry-After" in blocked.headers
+
+
+def test_converts_scanned_pdf_table() -> None:
+    img_bytes = _build_sample_table_png()
+    with Image.open(io.BytesIO(img_bytes)) as img:
+        pdf_bytes = _build_pdf_from_images([img.convert("RGB")])
+
+    resp = client.post(
+        "/convert",
+        files={"file": ("scanned_report.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert resp.status_code == 200
+    assert 'filename="scanned_report.xlsx"' in resp.headers.get("content-disposition", "")
+
+    wb = load_workbook(io.BytesIO(resp.content))
+    assert wb.sheetnames == ["Page 1 - Table 1"]
+    sheet = wb["Page 1 - Table 1"]
+    values = [[cell.value for cell in row] for row in sheet.iter_rows()]
+    assert values[0] == ["Item", "Qty", "Price"]
+    assert values[1] == ["Pen", "4", "20"]
+    assert values[2] == ["Book", "2", "150"]
+
+
+def test_converts_digital_pdf_table() -> None:
+    pdf_bytes = _build_digital_table_pdf()
+    resp = client.post(
+        "/convert",
+        files={"file": ("digital.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert resp.status_code == 200
+    wb = load_workbook(io.BytesIO(resp.content))
+    assert wb.sheetnames == ["Page 1 - Table 1"]
+    sheet = wb["Page 1 - Table 1"]
+    values = [[cell.value for cell in row] for row in sheet.iter_rows()]
+    assert values[0] == ["Name", "Score"]
+    assert values[1] == ["Alice", "95"]
+
+
+def test_rejects_corrupt_pdf() -> None:
+    resp = client.post(
+        "/convert",
+        files={"file": ("broken.pdf", b"%PDF-1.4\nnot valid pdf data", "application/pdf")},
+    )
+    assert resp.status_code == 415
+    assert "PDF" in resp.json()["detail"]
+
+
+def test_rejects_pdf_exceeding_max_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAX_PDF_PAGES", "1")
+    img_bytes = _build_sample_table_png()
+    with Image.open(io.BytesIO(img_bytes)) as img:
+        rgb = img.convert("RGB")
+        pdf_bytes = _build_pdf_from_images([rgb, rgb])
+
+    resp = client.post(
+        "/convert",
+        files={"file": ("two_pages.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert resp.status_code == 413
+    assert "pages" in resp.json()["detail"].lower()
+
+
+def test_blank_pdf_returns_422() -> None:
+    blank = Image.new("RGB", (600, 400), "white")
+    pdf_bytes = _build_pdf_from_images([blank])
+
+    resp = client.post(
+        "/convert",
+        files={"file": ("blank.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert resp.status_code == 422
+    assert "No table" in resp.json()["detail"]
